@@ -689,10 +689,37 @@ function percent(){const total=ORDER.length-1;return Math.round(100*ORDER.slice(
 function chapterById(id){return CHAPTERS.find(c=>c.id===id)}
 function fmt(secs){const s=Math.max(0,Math.round(Number(secs)||0));return `${Math.floor(s/60)}:${String(s%60).padStart(2,'0')}`}
 function storeVideo(){try{localStorage.setItem(STORAGE_KEY,JSON.stringify(s))}catch(e){}}
-function navTo(id){document.body.classList.remove('rwce-print-certificate');if(!available(id)&&id!=='complete')return;if(id==='complete'&&!done('evaluation'))return;if(id==='pretest'||id==='posttest')quizChoice={};page=id;quizFeedback=null;checkFeedback=null;render();byId('main').scrollIntoView({behavior:'instant',block:'start'});toggleMenu(false)}
+function navTo(id,autoStartVideo=false){
+ document.body.classList.remove('rwce-print-certificate');
+ if(!available(id)&&id!=='complete')return;
+ if(id==='complete'&&!done('evaluation'))return;
+ if(id==='pretest'||id==='posttest')quizChoice={};
+ page=id;quizFeedback=null;checkFeedback=null;
+ render();
+ // Keep playback in the original Next Chapter click event so browsers can allow sound.
+ if(autoStartVideo&&chapterById(id)){
+   const video=byId('chapter-video');
+   if(video){
+     video.muted=false;
+     video.volume=1;
+     const result=video.play();
+     if(result&&typeof result.catch==='function')result.catch(error=>{
+       if(error?.name==='NotAllowedError'){
+         const status=byId('sound-state');
+         if(status)status.textContent='Autoplay is restricted by your browser. Select Play Video with Sound to begin.';
+         const button=byId('enable-audio');
+         if(button)button.textContent='▶ Play Video with Sound';
+       }
+       // Other errors, such as a missing MP4, are handled by the video's error UI.
+     });
+   }
+ }
+ byId('main').scrollIntoView({behavior:'instant',block:'start'});
+ toggleMenu(false);
+}
 function makeNav(){const entries=[['Start here',[['overview','Activity overview','Faculty, objectives & disclosures'],['pretest','Pre-assessment','5 questions · baseline']]],['Learning chapters',CHAPTERS.map(c=>[c.id,c.name,`${fmt(c.videoDuration)} faculty video · checkpoint`])],['Demonstrate learning',[['posttest','Post-test','5 questions · no minimum score'],['lab','Chart & Injection Lab','Chart verification + hands-on simulation'],['evaluation','Activity evaluation','Learner feedback'],['complete','Learning summary','Review course completion']]]];return entries.map(([label,items])=>`<div class="nav-group"><span class="nav-h">${esc(label)}</span>${items.map(([id,name,sub])=>`<button class="nav-item ${page===id?'active':''} ${done(id)?'done':''}" data-nav="${id}" ${!available(id)&&id!=='overview'?'disabled':''}><span class="count">${done(id)?'✓':id==='overview'?'01':id==='lab'?'06':(ORDER.indexOf(id)+1).toString().padStart(2,'0')}</span><span><strong>${esc(name)}</strong><small>${esc(sub)}</small></span><span class="lock">${!available(id)?'⌁':''}</span></button>`).join('')}</div>`).join('')}
 function updateChrome(){byId('nav').innerHTML=makeNav();byId('top-progress').textContent=`${percent()}% complete`;byId('fill').style.width=percent()+'%';/* cloud reporting status is managed by rwceReport */byId('nav').querySelectorAll('[data-nav]').forEach(e=>e.addEventListener('click',()=>navTo(e.dataset.nav)))}
-function actionButton(id,label,secondary=false,disabled=false){return `<button class="btn ${secondary?'secondary':'primary'}" ${disabled?'disabled':''} data-nav="${attr(id)}">${esc(label)} <span>→</span></button>`}
+function actionButton(id,label,secondary=false,disabled=false){const autoplay=!!chapterById(id)&&/^(?:Continue to next chapter|Start chapter 1)$/.test(label);return `<button class="btn ${secondary?'secondary':'primary'}" ${disabled?'disabled':''} data-nav="${attr(id)}" ${autoplay?'data-autoplay-next="1"':''}>${esc(label)} <span>→</span></button>`}
 function commonHeader(step,title,description){return `<div class="step-head"><div class="eyebrow">${esc(step)}</div><h1 class="h1">${esc(title)}</h1><p class="lede">${esc(description)}</p></div>`}
 function footer(){return ''}
 function renderOverview(){const resume=s.pre?(ORDER.find(id=>id!=='overview'&&!done(id))||'complete'):'pretest';return `<div class="page elite-page">
@@ -833,7 +860,7 @@ function renderComplete(){const date=s.finishedAt?new Date(s.finishedAt).toLocal
   <div class="credit-footnote"><span class="credit-footnote-icon">i</span><div><strong>This is a certificate of educational completion, not CME/CE credit.</strong><p>The original live activity's accreditation does not automatically apply to this enduring course. Enduring accreditation and verified LMS reporting must be approved before credit can be awarded.</p></div></div>
   ${footer()}</div>`}
 function render(){document.body.classList.toggle('lab-native-open',page==='lab');document.body.classList.remove('lab-immersive');byId('view').innerHTML=page==='overview'?renderOverview():page==='pretest'||page==='posttest'?quizMarkup(page):chapterById(page)?renderChapter(page):page==='lab'?renderLab():page==='evaluation'?renderEvaluation():renderComplete();updateChrome();wire()}
-function wire(){byId('view').querySelectorAll('[data-nav]').forEach(b=>b.addEventListener('click',()=>navTo(b.dataset.nav)));
+function wire(){byId('view').querySelectorAll('[data-nav]').forEach(b=>b.addEventListener('click',()=>navTo(b.dataset.nav,b.dataset.autoplayNext==='1')));
  const form=byId('quiz-form');if(form){form.querySelectorAll('input[type=radio]').forEach(x=>x.addEventListener('change',()=>{quizChoice[Number(x.name.split('-')[1])]=Number(x.value)}));form.addEventListener('submit',e=>{e.preventDefault();if(quizFeedback){quizFeedback=null;quizChoice={};render();return}if(QUIZ.some((_,i)=>quizChoice[i]===undefined)){alert('Answer every question to continue.');return}const correct=QUIZ.filter((q,i)=>q.correct===quizChoice[i]).length;const record={correct,score:Math.round(correct*20),answers:{...quizChoice},time:new Date().toISOString()};if(page==='pretest'){s.pre=record;s.preAttempts=(s.preAttempts||0)+1;rwceReport.quiz('pretest',record,s.preAttempts)}else{s.post=record;s.postAttempts++;rwceReport.quiz('posttest',record,s.postAttempts)}quizFeedback={};save();render()})}
 const ch=chapterById(page);
 if(ch){
