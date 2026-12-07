@@ -169,6 +169,7 @@ body.focus-mode .sidebar{display:none}body.focus-mode .layout{grid-template-colu
 .timed-prompt{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding:18px;background:rgba(3,17,32,.88);z-index:7;overflow:auto}.timed-prompt.hidden{display:none!important}.prompt-panel{width:min(650px,100%);max-height:100%;overflow-y:auto;background:linear-gradient(150deg,#0F2E51,#123F68);color:white;border:1px solid #407AB0;border-radius:17px;padding:clamp(16px,3vw,29px);box-shadow:0 20px 50px rgba(0,0,0,.28)}.prompt-step{font-size:10px;color:#7ED8FF;letter-spacing:1.3px;font-weight:900;margin-bottom:8px}.prompt-panel h3{font-size:clamp(17px,2vw,24px);margin:0 0 10px;color:white}.prompt-question{margin:0 0 16px;font-size:clamp(12px,1.1vw,15px);line-height:1.6;color:#ecf8ff}.prompt-answer{font-size:12px;line-height:1.58;color:#d5eefe;background:rgba(255,255,255,.09);padding:14px;border-radius:10px;margin-bottom:14px}.prompt-answer span{display:block;font-size:9px;font-weight:900;letter-spacing:1px;color:#7ED8FF;margin-bottom:5px}.timed-prompt .btn.primary{background:#00B4D8;color:#042443}
 
 .direct-lab-page{max-width:1280px}.direct-lab-heading{display:flex;gap:20px;align-items:center;justify-content:space-between;margin:0 0 18px}.direct-lab-heading .h1{margin-bottom:0}.direct-lab-links{display:flex;align-items:center;gap:9px;flex-wrap:wrap}.direct-lab-frame{margin:0;border-radius:16px;box-shadow:0 15px 40px rgba(8,25,47,.10)}.direct-lab-frame .embed-frame{height:min(76vh,880px);min-height:560px}.direct-lab-bottom{margin:22px 0 0;display:flex;align-items:center;gap:16px;flex-wrap:wrap;padding:22px;border:1px solid #d8e7ef;border-radius:16px;background:#fff}.direct-lab-bottom>div:first-child{min-width:240px;flex:1}.direct-lab-bottom>div strong{font-size:14px;color:#0A192F}.direct-lab-bottom>div p{margin:6px 0 0;color:#697f8a;line-height:1.6;font-size:11px}.direct-lab-attest{flex:1;min-width:210px;margin:0;cursor:pointer}@media(max-width:700px){.direct-lab-heading{align-items:flex-start;flex-direction:column}.direct-lab-links{width:100%}.direct-lab-frame .embed-frame{height:65vh;min-height:470px}.direct-lab-bottom{align-items:stretch;flex-direction:column}.direct-lab-bottom>div:first-child{flex:auto}}
+#rwce-eval-sync:empty{display:none}
 </style><style id="unified-lab-styles">.unified-lab-page{max-width:1360px}.unified-lab-frame{border-radius:18px;box-shadow:0 18px 48px #0a192f22}.unified-lab-frame .embed-frame{height:min(88vh,1000px);min-height:680px}.unified-lab-bottom{border-radius:16px;background:linear-gradient(90deg,#eef8ff,#fff);border:1px solid #cee8fa;margin-top:18px}.lab-manual-fallback{min-width:250px;max-width:450px}.lab-manual-fallback summary{cursor:pointer;color:#14659c;font-size:12px;font-weight:700}.lab-manual-fallback label{margin:12px 0}.lab-manual-fallback button{margin-top:8px}@media(max-width:700px){.unified-lab-frame .embed-frame{height:72vh;min-height:520px}.unified-lab-bottom{flex-direction:column;align-items:stretch}} </style>
 <style id="lab-immersive-fix">
 body.lab-immersive{background:linear-gradient(180deg,#eef5f8,#f7fbfd)}
@@ -610,6 +611,91 @@ const rwceReport = (() => {
       answer_text:source + (details ? ' · ' + String(details).slice(0,350) : ''),
       is_correct:null, attempt_no:1 }]);
   };
+  // All embedded Injection Lab responses are recorded as question-level rows in the
+  // SAME enduring session as the pre-test, chapters, post-test and evaluation.
+  // Using response_type=lab_completion maintains compatibility with the existing
+  // Schizophrenia Enduring reporting API/schema; question_id distinguishes each step.
+  const labSimulation = (payload) => {
+    if (!payload || typeof payload !== 'object' || !payload.scenario_id ||
+        !/^[-a-f0-9]{8,120}$/i.test(String(payload.scenario_id))) return;
+    const scenario = String(payload.scenario_id);
+    state.labEventKeys ||= {};
+    state.labFinalizedScenarios ||= {};
+    const completed = payload.completed === true;
+    const labels = {
+      chart_verification:'Did the learner complete the patient-chart verification?',
+      medication_selection:'Which LAI product did the learner select for the order?',
+      preparation_method:'Which medication preparation method did the learner select?',
+      preparation_action:'Which preparation step was selected?',
+      site_selection:'Which injection site did the learner select?',
+      site_cleaning:'Was the ordered injection site appropriately cleaned?',
+      injection_attempt:'Was the injection technique performed correctly on this attempt?',
+      scenario_completed:'Were the clinical simulation and aftercare completed?'
+    };
+    const stringify = value => typeof value === 'string' ? value : JSON.stringify(value ?? '');
+    const allRows = [];
+    const events = Array.isArray(payload.event_log) ? payload.event_log.slice(-150) : [];
+    const seen = state.labEventKeys[scenario] ||= [];
+    for (const event of events) {
+      if (!event || !labels[event.action]) continue;
+      const sig = [event.at,event.action,event.step,event.selected,event.number,event.sequence_index].map(x=>String(x??'')).join('|');
+      if (seen.includes(sig)) continue;
+      seen.push(sig);
+      const expected=event.expected??event.expected_layer??null;
+      const details=event.action==='injection_attempt'
+        ? `Attempt ${event.number||'?'}: ${event.angle_deg??'?'}°; depth ${event.tip_depth_percent??'?'}%; layer ${event.layer||'?'}; ${event.feedback||''}`
+        : event.selected!==undefined ? String(event.selected)
+        : event.correct===true?'Completed successfully': stringify(event);
+      const answer=details.slice(0,2800);
+      allRows.push({ response_type:'lab_completion',
+        question_id:`lab_${event.action}_${String(event.at||'').replace(/[^0-9]/g,'').slice(0,17)}_${allRows.length}`.slice(0,120),
+        question_text:labels[event.action],answer_text:answer,
+        correct_text:expected==null?null:String(expected).slice(0,350),
+        is_correct:typeof event.correct==='boolean' ? event.correct
+          : typeof event.passed==='boolean'?event.passed:null,
+        attempt_no:Number.isInteger(event.number)?event.number:1 });
+    }
+    // Save the clinical decisions even if the learner never finishes the scenario.
+    if (allRows.length) for(let i=0;i<allRows.length;i+=5)enqueue(allRows.slice(i,i+5));
+    if (completed && !state.labFinalizedScenarios[scenario]) {
+      const med=payload.medication||{}, prep=payload.preparation||{}, site=payload.site||{},
+        inj=payload.injection||{}, milestone=payload.milestones||{}, clinic=payload.clinical||{};
+      const summary = [
+        ['patient_chart','Was the patient chart verified?',String(!!milestone.chart_verified),!!milestone.chart_verified],
+        ['medication_final','Which medication was administered?',String(med.selected_key||''),med.selected_key===med.ordered_key],
+        ['preparation_final','Which preparation method was used?',String(prep.selected_method||''),!!prep.completed&&prep.selected_method===prep.expected_method],
+        ['injection_site_final','What injection site was used?',String(site.selected_key||''),site.selected_key===site.ordered_key],
+        ['site_cleaning_final','Was the site cleaned?',String(payload.cleaning?.coverage_percent??'')+'% coverage',!!milestone.site_cleaned],
+        ['injection_score','What was the injection technique result?',
+          `${inj.score_percent??'N/A'}% · ${inj.attempts??0} attempt(s) · angle ${inj.angle_deg??'N/A'}° · depth ${inj.tip_depth_percent??'N/A'}%`,!!inj.passed],
+        ['aftercare','Was aftercare and documentation completed?',String(!!milestone.aftercare_documented),!!milestone.aftercare_documented],
+        ['clinical_decisions','What was the clinical decision score?',
+          `${clinic.decision_score_percent??'N/A'}% · ${clinic.corrections??0} corrections`,null],
+        ['simulation_complete','Was the integrated simulation completed?',String(completed),completed]
+      ].map(([id,q,answer,correct])=>({response_type:'lab_completion',
+        question_id:`lab_${id}`,question_text:q,answer_text:answer,
+        is_correct:correct,attempt_no:1}));
+      enqueue(summary);
+      state.labFinalizedScenarios[scenario]=true;
+    }
+    // Saved idempotency keys are persisted alongside the enduring reporting queue.
+    state.labEventKeys[scenario]=seen.slice(-180);
+    persist();
+  };
+  // If the six simulator knowledge-check questions are ever displayed inside the
+  // enduring, send those answers under the same course rather than losing them.
+  const labKnowledgeCheck=(payload)=>{
+    const questions=Array.isArray(payload?.question_details)?payload.question_details:[];
+    const rows=questions.slice(0,10).map((q,i)=>({
+      response_type:'lab_completion',question_id:`lab_knowledge_${i+1}`,
+      question_text:String(q.question||`Injection Lab question ${i+1}`).slice(0,1300),
+      options:Array.isArray(q.options)?q.options.map(x=>String(x.text||'')):[],
+      answer_text:String(q.selected_text||''),correct_text:String(q.correct_text||''),
+      is_correct:typeof q.is_correct==='boolean'?q.is_correct:null,
+      attempt_no:1
+    }));
+    if(rows.length)enqueue(rows);
+  };
   const evaluationFields = [
     ['relevance', 'How relevant was the activity to your professional practice?'],
     ['objectives', 'How well did the learning objectives align with the content?'],
@@ -669,7 +755,7 @@ const rwceReport = (() => {
     else setStatus('Supabase reporting · ready');
   };
   window.addEventListener('online', () => void flush().catch(() => {}));
-  return {enqueue, quiz, checkpoint, labComplete, flush, finish, initialize, get pending(){return state.pending.length;} };
+  return {enqueue, quiz, checkpoint, labComplete, labSimulation, labKnowledgeCheck, flush, finish, initialize, get pending(){return state.pending.length;} };
 })();
 
 const STORAGE_KEY='rwce-schizophrenia-video-enduring-project3-cleaned-20261117';
@@ -806,10 +892,10 @@ function renderLab(){return `<div class="unified-native-lab">
  <section class="unified-native-stage" aria-label="Integrated interactive injection simulation">
   <div id="unified-load" class="unified-loading" role="status"><h2>Loading the Injection Lab</h2><p>The actual simulator is included in this course. It will open directly to the patient chart and hands-on practice, without a second website or duplicate assessments.</p></div>
   <iframe id="lab-iframe" class="unified-native-frame" title="Real World CE Injection Lab · Patient chart and three-dimensional injection simulation" allow="fullscreen"></iframe>
-  ${!s.labPracticeVerified?`<details class="unified-fallback"><summary>Completion not recorded?</summary><p>Use only after finishing the full practice simulation. The simulation checkpoint is recorded in the enduring session. This attestation is not a substitute for the actual skills practice.</p><label><input type="checkbox" id="lab-practice-attest"> I completed the hands-on simulator.</label><button type="button" class="btn secondary" id="lab-practice-confirm">Confirm completion</button></details>`:''}
+  ${!s.labPracticeVerified?`<p class="unified-fallback">Complete the full simulation to record your clinical decisions under this enduring activity. If the page does not update, retry the last simulation step.</p>`:''}
  </section>
 </div>`}
-function renderEvaluation(){const e=s.evaluation;return `<div class="page">${commonHeader('Learner feedback · final activity','Activity evaluation','Tell us how the schizophrenia and LAI training supported your clinical learning. Your responses are submitted to the secure Real World CE reporting database. Your name is collected at the end to associate your answers with your evaluation.')}<div class="card"><form id="eval-form"><div class="notice"><strong>Reporting identification:</strong> Enter your name here so that your pre-test, post-test, chapter checkpoint attempts, and evaluation can be grouped in the Real World CE report. Your name is not requested during the earlier assessments.</div><div class="rwce-name-grid"><div class="field"><label for="rwce-first-name">First name *</label><input id="rwce-first-name" name="firstName" maxlength="100" autocomplete="given-name" value="${esc(e?.firstName||'')}" required placeholder="First name"></div><div class="field"><label for="rwce-last-name">Last name *</label><input id="rwce-last-name" name="lastName" maxlength="100" autocomplete="family-name" value="${esc(e?.lastName||'')}" required placeholder="Last name"></div></div><div class="field"><label for="rwce-report-email">Email for reporting (optional)</label><input id="rwce-report-email" type="email" name="email" maxlength="254" autocomplete="email" value="${esc(e?.email||'')}" placeholder="name@example.com"></div><div class="field"><label>1. How relevant was the activity to your professional practice? *</label><div class="scale">${['Poor','Fair','Good','Very good','Excellent'].map(x=>`<label><input type="radio" name="relevance" value="${x}" ${e?.relevance===x?'checked':''} required> ${x}</label>`).join('')}</div></div><div class="field"><label>2. How well did the learning objectives align with the content? *</label><div class="scale">${['Poor','Fair','Good','Very good','Excellent'].map(x=>`<label><input type="radio" name="objectives" value="${x}" ${e?.objectives===x?'checked':''} required> ${x}</label>`).join('')}</div></div><div class="field"><label>3. How useful were the patient chart and hands-on Injection Lab? *</label><div class="scale">${['Not useful','Slightly useful','Moderately useful','Very useful','Extremely useful'].map(x=>`<label><input type="radio" name="labUsefulness" value="${x}" ${e?.labUsefulness===x?'checked':''} required> ${x}</label>`).join('')}</div></div><div class="field"><label>4. How confident are you in applying the learning in practice? *</label><div class="scale">${['Limited','Moderate','High','Very high'].map(x=>`<label><input type="radio" name="confidence" value="${x}" ${e?.confidence===x?'checked':''} required> ${x}</label>`).join('')}</div></div><div class="field"><label for="profession">5. Profession *</label><select required id="profession" name="profession"><option value="">Select profession</option>${['Nurse / APRN','Physician','Physician assistant','Pharmacist','Other clinician','Other'].map(x=>`<option ${e?.profession===x?'selected':''}>${x}</option>`).join('')}</select></div><div class="field"><label for="practice-change">6. What will you apply or change in your practice as a result of this activity? *</label><textarea id="practice-change" name="practiceChange" required rows="4" placeholder="Describe one clinical or operational change">${esc(e?.practiceChange||'')}</textarea></div><div class="field"><label for="barriers">7. What barriers might affect implementation? (optional)</label><textarea id="barriers" name="barriers" rows="3">${esc(e?.barriers||'')}</textarea></div><div class="notice" id="rwce-eval-sync" role="status">Your completed evaluation and all preceding answers must be confirmed by the reporting database before this course shows completion.</div><div class="notice">This reporting submission does not itself issue CME/CE credit. For official credit procedures, use the <a href="${attr(COUR.officialAssessment)}" target="_blank" rel="noopener noreferrer">Real World CE LAI Assessment</a>. Confirm applicability to this enduring offering with the program administrator.</div><div class="actions"><button class="btn secondary" type="button" data-nav="lab">← Patient chart</button><button class="btn primary" id="rwce-complete-submit" type="submit">Submit evaluation &amp; complete →</button></div></form></div>${footer()}</div>`}
+function renderEvaluation(){const e=s.evaluation;return `<div class="page">${commonHeader('Learner feedback · final activity','Activity evaluation','Tell us how the schizophrenia and LAI training supported your clinical learning. Your responses are submitted to the secure Real World CE reporting database. Your name is collected at the end to associate your answers with your evaluation.')}<div class="card"><form id="eval-form"><div class="notice"><strong>Reporting identification:</strong> Enter your name here so that your pre-test, post-test, chapter checkpoint attempts, and evaluation can be grouped in the Real World CE report. Your name is not requested during the earlier assessments.</div><div class="rwce-name-grid"><div class="field"><label for="rwce-first-name">First name *</label><input id="rwce-first-name" name="firstName" maxlength="100" autocomplete="given-name" value="${esc(e?.firstName||'')}" required placeholder="First name"></div><div class="field"><label for="rwce-last-name">Last name *</label><input id="rwce-last-name" name="lastName" maxlength="100" autocomplete="family-name" value="${esc(e?.lastName||'')}" required placeholder="Last name"></div></div><div class="field"><label for="rwce-report-email">Email for reporting (optional)</label><input id="rwce-report-email" type="email" name="email" maxlength="254" autocomplete="email" value="${esc(e?.email||'')}" placeholder="name@example.com"></div><div class="field"><label>1. How relevant was the activity to your professional practice? *</label><div class="scale">${['Poor','Fair','Good','Very good','Excellent'].map(x=>`<label><input type="radio" name="relevance" value="${x}" ${e?.relevance===x?'checked':''} required> ${x}</label>`).join('')}</div></div><div class="field"><label>2. How well did the learning objectives align with the content? *</label><div class="scale">${['Poor','Fair','Good','Very good','Excellent'].map(x=>`<label><input type="radio" name="objectives" value="${x}" ${e?.objectives===x?'checked':''} required> ${x}</label>`).join('')}</div></div><div class="field"><label>3. How useful were the patient chart and hands-on Injection Lab? *</label><div class="scale">${['Not useful','Slightly useful','Moderately useful','Very useful','Extremely useful'].map(x=>`<label><input type="radio" name="labUsefulness" value="${x}" ${e?.labUsefulness===x?'checked':''} required> ${x}</label>`).join('')}</div></div><div class="field"><label>4. How confident are you in applying the learning in practice? *</label><div class="scale">${['Limited','Moderate','High','Very high'].map(x=>`<label><input type="radio" name="confidence" value="${x}" ${e?.confidence===x?'checked':''} required> ${x}</label>`).join('')}</div></div><div class="field"><label for="profession">5. Profession *</label><select required id="profession" name="profession"><option value="">Select profession</option>${['Nurse / APRN','Physician','Physician assistant','Pharmacist','Other clinician','Other'].map(x=>`<option ${e?.profession===x?'selected':''}>${x}</option>`).join('')}</select></div><div class="field"><label for="practice-change">6. What will you apply or change in your practice as a result of this activity? *</label><textarea id="practice-change" name="practiceChange" required rows="4" placeholder="Describe one clinical or operational change">${esc(e?.practiceChange||'')}</textarea></div><div class="field"><label for="barriers">7. What barriers might affect implementation? (optional)</label><textarea id="barriers" name="barriers" rows="3">${esc(e?.barriers||'')}</textarea></div><div class="notice" id="rwce-eval-sync" role="status" aria-live="polite"></div><div class="actions"><button class="btn secondary" type="button" data-nav="lab">← Patient chart</button><button class="btn primary" id="rwce-complete-submit" type="submit">Submit evaluation &amp; complete →</button></div></form></div>${footer()}</div>`}
 
 function hasEnduringCertificate(){
  const e=s.evaluation||{};
@@ -906,10 +992,6 @@ if(ch){
       frame.addEventListener('load',()=>{if(loading)loading.hidden=true;try{frame.contentWindow.postMessage({type:'rwce-unified-start'},window.location.protocol==='file:'?'*':window.location.origin)}catch(e){}},{once:true});
       frame.src='injection-lab/simulator.html';
    }
-   byId('lab-practice-confirm')?.addEventListener('click',()=>{
-     if(!byId('lab-practice-attest')?.checked){alert('Please confirm you finished the hands-on simulation.');return}
-     s.labPracticeVerified=true;s.chartDone=true;s.labPracticeSource='learner-attestation';rwceReport.labComplete('Learner attestation','Completed hands-on practice');save();render();
-   });
  }
   const evalForm=byId('eval-form');if(evalForm)evalForm.addEventListener('submit',async e=>{e.preventDefault();if(!evalForm.reportValidity())return;const data=Object.fromEntries(new FormData(evalForm).entries());const submit=byId('rwce-complete-submit'),status=byId('rwce-eval-sync');if(submit){submit.disabled=true;submit.textContent='Saving answers and learner information…'}if(status)status.textContent='Connecting to Real World CE reporting…';try{await rwceReport.finish(data);s.evaluation={...data,completedAt:new Date().toISOString()};s.serverCompletionConfirmed=true;s.finishedAt=new Date().toISOString();save();navTo('complete')}catch(err){console.error(err);if(status)status.textContent='Could not save to Supabase. Your answers are retained in this browser. Check your connection and select Submit again.';if(submit){submit.disabled=false;submit.textContent='Retry saving evaluation →'}}});byId('rwce-view-certificate')?.addEventListener('click',()=>byId('rwce-cert-section')?.scrollIntoView({behavior:'smooth',block:'start'}));
  byId('rwce-print-certificate')?.addEventListener('click',()=>{if(!hasEnduringCertificate())return;document.body.classList.add('rwce-print-certificate');window.print()});
@@ -926,14 +1008,21 @@ window.addEventListener('message',event=>{
  if(msg?.type==='rwce-unified-trainer'&&msg.phase==='ready'){
    const load=byId('unified-load');if(load)load.hidden=true;return;
  }
- if(!msg||typeof msg!=='object'||msg.type!=='rwce-lai-simulation'||msg.phase!=='completed')return;
+ if(msg?.type==='rwce-lai-assessment'&&msg.phase==='knowledge_check'){
+   rwceReport.labKnowledgeCheck(msg.payload);return;
+ }
+ if(!msg||typeof msg!=='object'||msg.type!=='rwce-lai-simulation'||!['in_progress','completed'].includes(msg.phase))return;
  const result=msg.payload;
+ if(!result||typeof result!=='object'||typeof result.scenario_id!=='string'||!result.scenario_id)return;
+ // Every clinical attempt is recorded under the enduring's same reporting session.
+ rwceReport.labSimulation(result);
+ if(msg.phase!=='completed')return;
  if(!result||typeof result!=='object'||result.completed!==true||typeof result.scenario_id!=='string'||!result.scenario_id)return;
  s.chartDone=true;
  s.labPracticeVerified=true;
  s.labDone=true;
  s.labPracticeSource='bundled-simulator';
- rwceReport.labComplete('Bundled simulation',result.scenario_id);
+ // Individual lab responses and the completion summary were queued above.
  s.labPracticeResult={scenarioId:result.scenario_id.slice(0,120),receivedAt:new Date().toISOString(),medication:result.medication?.ordered_label||null,site:result.site?.ordered_label||null,injectionScore:result.injection?.score_percent??null};
  save();
  const status=byId('unified-lab-status');if(status)status.textContent='✓ Simulation completed';
